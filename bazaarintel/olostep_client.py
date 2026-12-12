@@ -122,7 +122,10 @@ def _post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             raise OlostepError(f"Network error calling {url}: {exc}") from exc
 
         if r.status_code == 200:
-            return r.json()
+            try:
+                return r.json()
+            except ValueError as exc:
+                raise OlostepError("Invalid Olostep response") from exc
 
         # Parse the structured error body when available.
         code = None
@@ -175,7 +178,7 @@ def scrape(
         if cached is not None:
             return cached
 
-    payload: dict[str, Any] = {"url_to_scrape": url, "formats": ["json"]}
+    payload: dict[str, Any] = {"url_to_scrape": url, "formats": ["json", "markdown"]}
     if schema is not None:
         payload["llm_extract"] = {"schema": schema}
     elif prompt is not None:

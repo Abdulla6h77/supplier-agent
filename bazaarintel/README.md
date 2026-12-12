@@ -1,105 +1,51 @@
 # BazaarIntel — Supplier Finder
 
-Hackathon project (Olostep "Agents at Work", submit by Sunday Dec 13, 10 AM).
-Supplier sourcing for Pakistani retailers.
+A Pakistani retailer enters a product model and quantity, checks published supplier details, reviews quote requests and compares replies. All sending is manual.
 
-## The problem
+## Run locally
 
-A retailer in Pakistan wants to buy a product (identified by model number) in a
-given quantity and needs to find competing suppliers, compare their published
-prices, minimum order quantities and bulk discounts, and draft quote requests —
-without anything being auto-sent.
+From this directory with Python 3.11 or newer, install the dependencies.
 
-The owner enters a **product model** and **quantity**. The app:
+~~~powershell
+python -m pip install -r requirements.txt
+~~~
 
-1. **Discovers suppliers** with Olostep web search for the product in Pakistan.
-2. **Scrapes** each supplier's bulk-order/contact page for phone/WhatsApp, email,
-   city, published price, MOQ and bulk discounts — each with its source URL.
-3. **Shows a comparison table** of suppliers. Missing data shows as "not listed".
-4. **Drafts one quote request per supplier** (LLM, owner reviews; nothing auto-sent).
-5. **Lets the owner paste each supplier's reply** and drafts a counter-offer
-   using only figures that appear in the pasted replies.
+Configure OLOSTEP_API_KEY in the local .env file for uncached searches and scrapes. For OpenRouter, set LLM_BASE_URL to https://openrouter.ai/api/v1 and supply LLM_API_KEY and LLM_MODEL. The client loads this file at startup and overrides matching environment variables. Keep it private and out of Git.
+
+~~~powershell
+python -m uvicorn app:app --host 127.0.0.1 --port 8139
+~~~
+
+Open [Supplier Finder](http://127.0.0.1:8139/). The app uses FastAPI and a single HTML page. There is no build step, database or sign-in.
+
+## Walkthrough
+
+1. Try **Dell XPS 13** and **10**. A broad model name can find several variants. Expect **Not listed** for their prices. Use the full model shown on a supplier page for a more specific search.
+2. Click a linked value to check the product page. Check the model, availability and terms with the seller before purchasing.
+3. Expand **Review quote request**. Copy the draft or open WhatsApp for a recognized mobile number. Opening WhatsApp passes the number and draft to WhatsApp. You decide whether to send it.
+4. Paste each reply into its supplier card. Compare replies to see quoted unit prices and a draft under each answered card. Editing a reply clears the previous comparison.
+5. **Load sample replies (SIMULATED)** opens a separate Dell XPS 13 demonstration for ten units with Supplier A, B and C. Return to supplier replies to restore the real cards. Reloading or starting a new search clears replies.
 
 ## How we used Olostep
 
-All web data comes from the Olostep REST API (`https://api.olostep.com/v1`):
+All supplier web data comes from https://api.olostep.com/v1.
 
-- **`POST /v1/searches`** — natural-language search for `{model} supplier
-  Pakistan price wholesale`. Results are filtered to drop directories, social
-  media, marketplaces and non-Pakistani sites, keeping one result per domain
-  (up to 5). Search responses are cached on disk so reruns cost no credits.
-- **`POST /v1/scrapes`** — scrapes each supplier's bulk-order page (and contact
-  page if needed, max 3 pages per site) with `llm_extract` using a JSON schema
-  for contact, price, currency, minimum_order and bulk_discounts. Responses are
-  cached on disk by URL so reruns cost no credits.
-- One failing site never breaks the run (per-site safe wrappers catch errors).
+- POST /searches requests up to 25 links for "{model} supplier Pakistan price wholesale". The app checks titles, Pakistan and commerce signals, and filters known marketplaces, social networks and editorial paths. It keeps up to five distinct hosts.
+- POST /scrapes requests JSON via llm_extract and Markdown for each selected product URL. The app checks for HTTP 200, a relevant model, supplier name and supporting page text. Failed or unverifiable pages are skipped. It never fills empty results with a fixed supplier list.
+- Each populated field links back to its product page. Prices, minimum orders and discounts require equality with the extracted model after ignoring case, spaces, hyphens, underscores and slashes. Prices also require a single currency amount on its own line. The checks can miss valid details or misinterpret a page with multiple offers.
+- Successful searches and scrapes are stored in .olostep_cache by query and URL. Cache hits avoid new Olostep requests. Entries do not expire, so links and prices may become stale. New searches can take time and consume credits.
 
-No other web-data source is used.
+## Drafts and comparison limits
 
-## How to run
+The app requests quote questions in one OpenRouter batch using the model, quantity and public supplier details. It filters question lines and adds the requested model and quantity locally. Missing configuration, failed requests and incomplete drafts fall back to templates. A 429 can trigger one retry. Completed draft batches are cached in .llm_cache by request payload.
 
-Prerequisites: Python 3.11+.
+Pasted replies go to the local FastAPI server. Counter-offers use local templates. The comparison recognizes one Rs or PKR amount marked each, per unit, per piece, per laptop or per pc. With at least two recognized amounts it highlights the lowest, including ties. It does not calculate delivered cost, apply discounts, verify the model in a reply or interpret complex conditions. Review the original replies.
 
-```bash
-pip install -r requirements.txt
-```
+## Command line and tests
 
-Create `bazaarintel/.env` with your keys (never commit it):
-
-```
-OLOSTEP_API_KEY=olostep_...
-LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_API_KEY=sk-or-...
-LLM_MODEL=nvidia/nemotron-3.5-lightning:free
-```
-
-### Build step 2 — pipeline (command line)
-
-```bash
-cd bazaarintel
+~~~powershell
 python pipeline.py "Dell XPS 13" 10
-```
+python -m unittest test_supplier
+~~~
 
-This discovers suppliers, scrapes them, prints a comparison table, drafts quote
-requests, and saves `supplier_results.json`.
-
-### Build step 3 — FastAPI web page
-
-```bash
-cd bazaarintel
-python -m uvicorn app:app --host 127.0.0.1 --port 8000
-```
-
-Open `http://127.0.0.1:8000/`. The single HTML page has:
-
-- A form for product model + quantity.
-- A comparison table with phone, email, city, price, MOQ, discounts and source
-  links.
-- A draft quote message per supplier with a copy button (nothing is auto-sent).
-- Boxes to paste each supplier's reply, plus a button that compares replies and
-  drafts a counter-offer. Only figures that appear in pasted replies are quoted.
-- A "Load Sample Replies (SIMULATED)" button inserting made-up replies from
-  Supplier A, B, C (clearly labelled SIMULATED).
-
-## Limitations
-
-- Supplier discovery depends on Olostep search quality for the query; results
-  vary by product and region.
-- Price is shown only when the scraped page's model exactly matches the
-  requested model; catalogue-wide ranges and different models show as "not
-  listed".
-- LLM is a free-tier model and may be rate-limited; responses are cached on
-  disk and one retry is attempted on 429. If the LLM fails, a simple template
-  is used so the run still completes.
-- No SQLite snapshots (out of scope for this build).
-- No auto-sending: the owner reviews drafts and pastes replies manually.
-
-## Rules followed
-
-- Never invent data; missing data shows as "not listed".
-- Never invent prices or quotes; counter-offers quote only figures from pasted
-  replies.
-- No auto-sending.
-- Simulated data is labelled SIMULATED.
-- One failing site does not break the run.
-- API keys live in `.env` only and are never printed or committed.
+The CLI prints supplier details and drafts and overwrites supplier_results.json. Reply comparison is in the web app. The regression tests run offline. The separate smoke_test.py script calls Olostep directly and can consume credits.

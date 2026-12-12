@@ -1,28 +1,11 @@
-"""BazaarIntel Supplier Finder — Build step 2.
-
-Usage:
-    python pipeline.py "<product model>" <quantity>
-
-Example:
-    python pipeline.py "Dell XPS 13" 10
-
-Flow per supplier site:
-  1. Scrape the bulk-order page (Olostep /v1/scrapes with llm_extract).
-  2. If contact fields are missing, scrape the contact page too.
-  3. Max 3 pages per site. Missing data shows as "not listed".
-  4. Draft one quote request per supplier via the LLM (OpenRouter,
-     OpenAI-compatible /chat/completions), all in one call.
-  5. Print a comparison table, save results as JSON, report Olostep + LLM credits.
-
-Never prints API keys. LLM failures fall back to a simple template and never
-break the run.
-"""
+"""Discover and compare up to five product pages for Pakistani retailers."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -32,33 +15,24 @@ from urllib.parse import urlparse
 # Make `import olostep_client` work when run as `python pipeline.py`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import olostep_client
-from olostep_client import scrape_safe, scrape_json, OlostepError, search_links
+from olostep_client import scrape_safe, OlostepError, search_links
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-SITES = [
-    "https://htsofficial.com",
-    "https://nnlaptops.com",
-    "https://apexcomputings.com",
-    "https://nbkcomputers.com",
-    "https://primetraders.pk",
-]
-
-MAX_PAGES_PER_SITE = 3
+MISSING = "Not listed"
 
 EXTRACT_SCHEMA = {
     "type": "object",
     "properties": {
         "supplier_name": {"type": "string"},
-        "model": {"type": "string"},
+        "model": {"type": "string", "description": "Full primary product model with brand and variant code. Empty for category pages."},
         "phone": {"type": "string"},
         "whatsapp": {"type": "string"},
         "email": {"type": "string"},
         "city": {"type": "string"},
-        "published_prices": {"type": "string"},
+        "published_prices": {"type": "string", "description": "Single current selling price with currency verbatim, excluding old prices, installments and ranges."},
         "minimum_order": {"type": "string"},
         "bulk_discounts": {"type": "string"},
     },
@@ -78,14 +52,14 @@ EXCLUDE_DOMAINS = {
     "amazon.in", "ebay.com", "aliexpress.com", "alibaba.com",
     "yellowpages.com", "justdial.com", "tradeindia.com", "indiamart.com",
     "exporthub.com", "kompass.com", "europages.co.uk",
-    "oglob.com", "pakwheels.com", "zameen.com",
+    "alahdeen.com", "oglob.com", "pakwheels.com", "zameen.com",
 }
 
 
 def _domain(url: str) -> str:
     """Return the registered domain lowercased (e.g. nnlaptops.com)."""
     try:
-        host = urlparse(url).netloc.lower()
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
     except Exception:
         host = url.lower()
     if host.startswith("www."):
@@ -96,17 +70,21 @@ def _domain(url: str) -> str:
 def _is_excluded(url: str, title: str = "", description: str = "") -> bool:
     """True if the URL is a directory, social page, marketplace, or non-supplier."""
     d = _domain(url)
-    if d in EXCLUDE_DOMAINS:
+    try:
+        parsed = urlparse(url)
+        if (parsed.scheme not in ("http", "https") or parsed.username is not None
+                or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", d)
+                or parsed.port not in (None, 80, 443) or not parsed.path.strip("/")
+                or re.search(r"[\s\\]", url)):
+            return True
+    except ValueError:
         return True
-    text = f"{title} {description} {url}".lower()
-    directory_signals = [
-        "directory", "yellow pages", "yellowpages", "classified", "classifieds",
-        "listing", "listings", "business directory", "b2b directory",
-        "top 10", "best ", "review", "vs ", "alternative", "compare",
-    ]
-    if any(sig in text for sig in directory_signals):
+    if any(d == host or d.endswith("." + host) for host in EXCLUDE_DOMAINS):
         return True
-    return False
+    return bool(re.search(
+        r"\b(blog|news|forums?|reviews?|directory|classifieds?|marketplace|compare|vs|"
+        r"guides?|product-tag|product-category|collections|support|manual|pdf|top 10)\b",
+        title + " " + parsed.path, re.I))
 
 
 def discover_suppliers(product_model: str) -> list[str]:
@@ -120,10 +98,18 @@ def discover_suppliers(product_model: str) -> list[str]:
     seen: set[str] = set()
     results: list[str] = []
     for link in links:
-        url = link.get("url", "")
+        if not isinstance(link, dict) or not isinstance(link.get("url"), str):
+            continue
+        url = link["url"]
         title = link.get("title", "") or ""
         description = link.get("description", "") or ""
-        if not url:
+        if not isinstance(title, str) or not isinstance(description, str):
+            continue
+        model_pattern = r"[\s_/-]*".join(map(re.escape, re.split(r"[\s_/-]+", product_model)))
+        if not re.search(r"(?<!\w)" + model_pattern + r"(?!\w)", title, re.I):
+            continue
+        if not re.search(r"/products?/|/laptops/|\b(price|buy|order|stock|pkr|rs|shop|wholesale)\b",
+                         url + " " + title + " " + description, re.I):
             continue
         d = _domain(url)
         if d in seen:
@@ -141,26 +127,6 @@ def discover_suppliers(product_model: str) -> list[str]:
     return results
 
 
-BULK_ORDER_PATHS = [
-    "/bulk-order",
-    "/bulk-orders",
-    "/bulk-order/",
-    "/bulk-orders/",
-    "/pages/bulk-order",
-    "/pages/bulk-orders",
-    "/wholesale",
-    "/wholesale/",
-]
-
-CONTACT_PATHS = [
-    "/contact",
-    "/contact-us",
-    "/contact/",
-    "/contact-us/",
-    "/pages/contact",
-    "/pages/contact-us",
-]
-
 CACHE_DIR = Path(__file__).resolve().parent / ".llm_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -169,17 +135,6 @@ RESULTS_FILE = Path(__file__).resolve().parent / "supplier_results.json"
 # ---------------------------------------------------------------------------
 # Olostep scraping
 # ---------------------------------------------------------------------------
-
-def _candidate_urls(site: str) -> list[tuple[str, str]]:
-    """Return (url, page_type) candidates: bulk-order first, then contact."""
-    base = site.rstrip("/")
-    cands: list[tuple[str, str]] = []
-    for p in BULK_ORDER_PATHS:
-        cands.append((base + p, "bulk_order"))
-    for p in CONTACT_PATHS:
-        cands.append((base + p, "contact"))
-    return cands
-
 
 def _normalize_model(model: str) -> str:
     """Normalize a model number for comparison (strip spaces, dashes, slashes, case)."""
@@ -206,7 +161,7 @@ def _model_matches(requested: str, extracted: str | None) -> bool:
     e = _normalize_model(extracted)
     if not r or not e:
         return False
-    return r == e or r in e or e in r
+    return r == e
 
 
 def _extract_fields(
@@ -215,18 +170,18 @@ def _extract_fields(
     """Pull extracted fields out of an Olostep scrape response.
 
     A price is kept only when the page's model matches the requested model.
-    Catalogue-wide ranges and different models show as "not listed".
+    Catalogue-wide ranges and different models show as "Not listed".
     """
     fields = {
-        "supplier_name": "not listed",
-        "model": "not listed",
-        "phone": "not listed",
-        "whatsapp": "not listed",
-        "email": "not listed",
-        "city": "not listed",
-        "published_prices": "not listed",
-        "minimum_order": "not listed",
-        "bulk_discounts": "not listed",
+        "supplier_name": "Not listed",
+        "model": "Not listed",
+        "phone": "Not listed",
+        "whatsapp": "Not listed",
+        "email": "Not listed",
+        "city": "Not listed",
+        "published_prices": "Not listed",
+        "minimum_order": "Not listed",
+        "bulk_discounts": "Not listed",
     }
     if not data:
         return fields
@@ -241,77 +196,74 @@ def _extract_fields(
     if not isinstance(extracted, dict):
         return fields
     for key in fields:
-        val = extracted.get(key)
-        if val:  # non-empty string
-            fields[key] = str(val)
-
-    # Price model-gating: only keep a price when it's for the requested model.
-    if product_model:
-        page_model = fields.get("model", "not listed")
-        if not _model_matches(
-            product_model,
-            page_model if page_model != "not listed" else None,
-        ):
-            fields["published_prices"] = "not listed"
+        value = extracted.get(key)
+        if isinstance(value, str) and value.strip().lower() not in {
+            "", "none", "null", "n/a", "unknown", "-", "not available", "not listed"
+        }:
+            fields[key] = value.strip()
+    if not product_model or not _model_matches(product_model, fields["model"]):
+        for key in ("published_prices", "minimum_order", "bulk_discounts"):
+            fields[key] = MISSING
+    price = fields["published_prices"]
+    if not re.fullmatch(r"(?:PKR|Rs\.?|USD|\$)\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?", price, re.I):
+        fields["published_prices"] = MISSING
     return fields
 
 
-def scrape_site(
-    site: str, product_model: str | None = None, saved: bool = False
-) -> dict[str, Any]:
-    """Scrape up to 3 pages for one supplier site.
+def scrape_site(site: str, product_model: str) -> dict[str, Any] | None:
+    data, err = scrape_safe(site, schema=EXTRACT_SCHEMA)
+    if err or not isinstance(data, dict) or data.get("url", site) != site:
+        return None
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return None
+    meta = result.get("page_metadata") or {}
+    if str(meta.get("status_code")) != "200":
+        return None
+    fields = _extract_fields(data, product_model)
+    model = fields["model"]
+    requested = _normalize_model(product_model)
+    if not requested or not re.search(
+        r"(?<!\w)" + r"[\s_/-]*".join(map(re.escape, re.split(r"[\s_/-]+", product_model)))
+        + r"(?!\w)", model, re.I) or fields["model"] == MISSING:
+        return None
+    markdown = result.get("markdown_content") or ""
+    if not markdown or re.search(r"(?im)^# (page not found|404|access denied)", markdown):
+        return None
+    for key in ("phone", "whatsapp"):
+        if re.search(r"0{7}$", re.sub(r"\D", "", fields[key])):
+            fields[key] = MISSING
+    if not re.search(r"(?i)\b(?:minimum order|moq)\b.{0,25}?" +
+                     re.escape(fields["minimum_order"]) + r"\b", markdown):
+        fields["minimum_order"] = MISSING
+    price = fields["published_prices"]
+    if (not any(line.strip(" *\t") == price for line in markdown.replace("\xa0", " ").splitlines())
+            or re.search(r"(?i)\bacross \d+ variants|price range|\bstarting (?:from|at)", markdown)):
+        fields["published_prices"] = MISSING
+    evidence = re.sub(r"\s+", "", markdown.casefold())
+    for key, value in fields.items():
+        if re.sub(r"\s+", "", value.casefold()) not in evidence:
+            fields[key] = MISSING
+    if fields["model"] == MISSING or fields["supplier_name"] == MISSING:
+        return None
+    return dict(fields, site=site, source_urls={
+        key: site for key, value in fields.items() if value != MISSING
+    })
 
-    A price is kept only when the page's model matches `product_model`;
-    otherwise it shows as "not listed" and similar models are kept separate.
 
-    `saved` marks suppliers that come from the built-in fallback list rather
-    than from live Olostep discovery.
-    """
-    result: dict[str, Any] = {
-        "site": site,
-        "saved": saved,
-        "supplier_name": "not listed",
-        "model": "not listed",
-        "phone": "not listed",
-        "whatsapp": "not listed",
-        "email": "not listed",
-        "city": "not listed",
-        "published_prices": "not listed",
-        "minimum_order": "not listed",
-        "bulk_discounts": "not listed",
-        "source_urls": {},
-        "pages_scraped": [],
-        "errors": [],
-    }
-
-    pages = 0
-    for url, page_type in _candidate_urls(site):
-        if pages >= MAX_PAGES_PER_SITE:
-            break
-        # Stop early once we have the key contact fields (price is model-gated).
-        if all(
-            result[k] != "not listed"
-            for k in ("supplier_name", "phone", "email", "city")
-        ):
-            break
-
-        pages += 1
-        data, err = scrape_safe(url, schema=EXTRACT_SCHEMA)
-        if err:
-            result["errors"].append(f"{page_type} {url}: {err}")
-            continue
-
-        result["pages_scraped"].append({"url": url, "type": page_type})
-        fields = _extract_fields(data, product_model)
-
-        for key, val in fields.items():
-            if key in ("source_urls", "pages_scraped", "errors"):
-                continue
-            if val != "not listed" and result[key] == "not listed":
-                result[key] = val
-                result["source_urls"][key] = url
-
-    return result
+def find_suppliers(product_model: str):
+    suppliers = []
+    failed = 0
+    for url in discover_suppliers(product_model):
+        try:
+            row = scrape_site(url, product_model)
+        except (ValueError, TypeError, AttributeError, OSError, OlostepError):
+            row = None
+        if row:
+            suppliers.append(row)
+        else:
+            failed += 1
+    return suppliers, failed
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +304,8 @@ def draft_quote_requests(
     api_key = os.environ.get("LLM_API_KEY", "")
     model = os.environ.get("LLM_MODEL", "")
 
+    if not suppliers:
+        return {}
     if not base_url or not api_key or not model:
         return _template_messages(suppliers, product_model, quantity)
 
@@ -364,7 +318,7 @@ def draft_quote_requests(
     }
     key = _llm_cache_key(payload)
     cached = _llm_cached_get(key)
-    if cached is not None:
+    if isinstance(cached, dict) and all(isinstance(cached.get(s["site"]), str) for s in suppliers):
         return cached
 
     url = f"{base_url}/chat/completions"
@@ -375,47 +329,38 @@ def draft_quote_requests(
 
     import requests
 
-    last_err: Exception | None = None
-    for attempt in range(2):  # one retry
+    for attempt in range(2):
         try:
-            r = requests.post(url, headers=headers, json=payload, timeout=90)
-        except requests.RequestException as exc:
-            last_err = exc
-            if attempt == 0:
-                time.sleep(2)
-                continue
+            r = requests.post(url, headers=headers, json=payload, timeout=18)
+        except requests.RequestException:
             break
-
-        if r.status_code == 429:
-            last_err = Exception(f"LLM rate limited (429): {r.text[:200]}")
-            if attempt == 0:
-                time.sleep(4)
-                continue
-            break
+        if r.status_code == 429 and attempt == 0:
+            time.sleep(2)
+            continue
 
         if r.status_code == 200:
-            data = r.json()
             try:
-                msg = data["choices"][0]["message"]
-            except (KeyError, IndexError, TypeError):
-                msg = {}
-            # Nemotron-style reasoning models put text in "reasoning";
-            # standard models put it in "content". Try both.
-            content = msg.get("content") or ""
-            if not content and msg.get("reasoning"):
-                content = msg["reasoning"]
-            messages = _parse_llm_messages(content, suppliers)
-            # Fill in any supplier the LLM didn't cover, or whose draft is
-            # empty/truncated, with a template so every supplier gets a
-            # usable quote draft.
-            for s in suppliers:
-                draft = messages.get(s["site"], "")
-                if not draft or len(draft.strip()) < 20:
-                    messages[s["site"]] = _template_single(s, product_model, quantity)
-            _llm_cached_set(key, messages)
+                content = r.json()["choices"][0]["message"]["content"]
+                if not isinstance(content, str):
+                    break
+            except (KeyError, IndexError, TypeError, ValueError):
+                break
+            parsed = _parse_llm_messages(content, suppliers)
+            messages = {}
+            for supplier in suppliers:
+                site = supplier["site"]
+                draft = parsed.get(site, "")
+                # Keep only questions without figures or assertions.
+                questions = [line.strip() for line in draft.splitlines()
+                             if re.fullmatch(r"(?:What|Could|Can|Do|Is|Are|How) [a-zA-Z ,'-]{8,140}\?", line.strip())
+                             and re.search(r"price|discount|delivery|availability|payment|lead time|minimum", line, re.I)]
+                messages[site] = _template_single(supplier, product_model, quantity, questions)
+            try:
+                _llm_cached_set(key, messages)
+            except OSError:
+                pass
             return messages
 
-        last_err = Exception(f"LLM error ({r.status_code}): {r.text[:200]}")
         break
 
     # LLM failed → fall back to template, never break the run.
@@ -442,8 +387,9 @@ def _build_llm_messages(
             f"moq={s['minimum_order']} | discounts={s['bulk_discounts']}"
         )
     lines.append(
-        "Each email should ask for price, availability, MOQ, bulk discounts, "
-        "lead time, and payment terms for the given quantity."
+        "Write only direct questions, one per line, without figures, offers, "
+        "product names or statements. Ask for price, availability, minimum order, "
+        "bulk discounts, lead time and payment terms."
     )
     return [
         {"role": "system", "content": "You are a helpful procurement assistant."},
@@ -470,9 +416,7 @@ def _parse_llm_messages(
             current_parts.append(line)
     if current_site is not None:
         messages[current_site] = "\n".join(current_parts).strip()
-    return messages or _template_messages(
-        suppliers, "", 0
-    )  # fallback if parsing failed
+    return messages
 
 
 def _template_messages(
@@ -486,22 +430,16 @@ def _template_messages(
 
 
 def _template_single(
-    s: dict[str, Any], product_model: str, quantity: int
+    s: dict[str, Any], product_model: str, quantity: int, questions=None
 ) -> str:
-    """Single-supplier template message."""
-    return (
-        f"Subject: Quote Request — {product_model} x {quantity}\n\n"
-        f"Dear {s['supplier_name']},\n\n"
-        f"We are interested in purchasing {quantity} unit(s) of {product_model}.\n\n"
-        f"Please confirm:\n"
-        f"- Unit price and total price\n"
-        f"- Minimum order quantity (listed: {s['minimum_order']})\n"
-        f"- Bulk discounts\n"
-        f"- Lead time and payment terms\n"
-        f"- Contact: {s['phone']} / {s['email']} ({s['city']})\n\n"
-        f"Source: {s['site']}\n\n"
-        "Best regards,\nProcurement Team"
-    )
+    name = s["supplier_name"] if s["supplier_name"] != MISSING else "Sales Team"
+    body = "\n".join(questions or [])
+    if not all(term in body.lower() for term in ("price", "minimum", "discount", "lead time", "payment", "availab")):
+        body = ("Could you confirm availability, unit price and total price?\n"
+                "What are your minimum order, bulk discounts, lead time and payment terms?")
+    return (f"Subject: Quote request for {product_model} x {quantity}\n\n"
+            f"Dear {name},\n\nWe would like a quote for {quantity} unit(s) of {product_model}.\n"
+            f"{body}\n\nThank you.")
 
 
 # ---------------------------------------------------------------------------
@@ -511,13 +449,13 @@ def _template_single(
 FIELD_ORDER = [
     ("supplier_name", "Supplier"),
     ("model", "Model"),
-    ("phone", "Phone / WhatsApp"),
+    ("phone", "Phone"),
     ("email", "Email"),
     ("city", "City"),
     ("published_prices", "Published Price"),
     ("minimum_order", "MOQ"),
     ("bulk_discounts", "Bulk Discounts"),
-    ("saved", "Saved"),
+    ("whatsapp", "WhatsApp"),
 ]
 
 
@@ -530,7 +468,7 @@ def print_comparison_table(
     for s in suppliers:
         col_widths["site"] = max(col_widths["site"], len(s["site"]))
         for key, _ in FIELD_ORDER:
-            col_widths[key] = max(col_widths[key], len(str(s.get(key, "not listed"))))
+            col_widths[key] = max(col_widths[key], len(str(s.get(key, "Not listed"))))
 
     header = " | ".join(
         label.ljust(col_widths[key]) for key, label in FIELD_ORDER
@@ -538,10 +476,10 @@ def print_comparison_table(
     print("\n" + "=" * len(header))
     print("SUPPLIER COMPARISON")
     print("=" * len(header))
-    print(" | ".join("Site".ljust(col_widths["site"])) + " | " + header)
+    print("Site".ljust(col_widths["site"]) + " | " + header)
     print("-" * len(header))
     for s in suppliers:
-        row = " | ".join(str(s.get(key, "not listed")).ljust(col_widths[key]) for key, _ in FIELD_ORDER)
+        row = " | ".join(str(s.get(key, "Not listed")).ljust(col_widths[key]) for key, _ in FIELD_ORDER)
         print(s["site"].ljust(col_widths["site"]) + " | " + row)
     print("=" * len(header))
 
@@ -577,71 +515,34 @@ def save_results(
 # ---------------------------------------------------------------------------
 
 def main(argv: list[str]) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
     if len(argv) < 3:
         print("Usage: python pipeline.py \"<product model>\" <quantity>")
         print('Example: python pipeline.py "Dell XPS 13" 10')
         return 1
 
-    product_model = argv[1]
+    product_model = argv[1].strip()
     try:
         quantity = int(argv[2])
+        if not product_model or quantity < 1:
+            raise ValueError
     except ValueError:
-        print("Quantity must be an integer.")
+        print("Enter a model and positive integer quantity.")
         return 1
 
     print(f"Product: {product_model} | Quantity: {quantity}")
     print("Loading keys from .env (never printed)...\n")
 
     # ---- Step 1: discover suppliers via Olostep search ----
-    discovered = discover_suppliers(product_model)
-    print(f"Discovered {len(discovered)} supplier(s) via Olostep search.")
-
-    # If fewer than 3 discovered, fill from the built-in list as "saved suppliers".
-    saved_sites: list[str] = []
-    if len(discovered) < 3:
-        seen = {_domain(s) for s in discovered}
-        for site in SITES:
-            if _domain(site) in seen:
-                continue
-            discovered.append(site)
-            saved_sites.append(site)
-            seen.add(_domain(site))
-            if len(discovered) >= 5:
-                break
-    if saved_sites:
-        print(f"Filling with {len(saved_sites)} saved supplier(s) from built-in list.")
-
-    # ---- Step 2: scrape each supplier site ----
-    suppliers: list[dict[str, Any]] = []
-    olostep_credits = 0
-    saved_domains = {_domain(s) for s in saved_sites}
-    for site in discovered:
-        saved = _domain(site) in saved_domains
-        print(f"Scraping {site} {'(saved)' if saved else ''} ...")
-        site_data = scrape_site(site, product_model, saved=saved)
-        suppliers.append(site_data)
-        # Olostep credits are returned per scrape; aggregate from cache metadata.
-        for pg in site_data.get("pages_scraped", []):
-            # Each scrape response includes credits_consumed; we re-read from cache.
-            cached = olostep_client._load_cache(pg["url"])
-            if cached and isinstance(cached, dict):
-                olostep_credits += cached.get("credits_consumed") or 0
-
-    print_comparison_table(suppliers, {})
-
-    # ---- Step 2: draft quote requests (one LLM call for all suppliers) ----
-    print("\nDrafting quote requests via LLM ...")
+    suppliers, skipped = find_suppliers(product_model)
+    print(f"Skipped {skipped} unverified pages.")
     messages = draft_quote_requests(suppliers, product_model, quantity)
 
     # Re-print table with drafts included.
     print_comparison_table(suppliers, messages)
 
-    # ---- Step 3: save + report credits ----
-    save_results(suppliers, messages, product_model, quantity, {
-        "olostep_scrapes": olostep_credits,
-        "note": "LLM credits are billed by OpenRouter; see OpenRouter dashboard.",
-    })
-    print(f"\nOlostep scrape credits used (approx.): {olostep_credits}")
+    save_results(suppliers, messages, product_model, quantity, {})
     print("\nDone. Review the drafts above; nothing was auto-sent.")
     return 0
 
