@@ -1,0 +1,38 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Olostep disk cache (step 1)
+.olostep_cache/
+cache/
+*.cache
+
+# LLM disk cache (step 2)
+.llm_cache/
+
+# Pipeline output
+supplier_results.json
+
+# Uvicorn server logs
+uvicorn.err
+uvicorn.out
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.env
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# OS
+.DS_Store
+Thumbs.db
