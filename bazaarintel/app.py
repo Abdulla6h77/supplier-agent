@@ -96,7 +96,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Supplier Finder</title>
+<title>BazaarIntel | Supplier Finder</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -130,25 +130,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   h1, h2, h3, .step, .supplier-name, .counter-item h4 {
     font-family: "Bricolage Grotesque", system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
   }
-
-  /* Step indicator */
-  .steps {
-    display: flex;
-    gap: 0.5rem;
-    margin-bottom: 1.5rem;
-  }
-  .step {
-    flex: 1;
-    padding: 0.75rem 1rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    color: var(--text-muted);
-    font-size: 0.95rem;
-    text-align: center;
-  }
-  .step.done { border-color: var(--primary); color: var(--primary); font-weight: 600; }
-  .step.current { background: var(--primary); color: #ffffff; border-color: var(--primary); }
 
   /* Search area */
   .search-card {
@@ -233,17 +214,6 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   #status { margin: 1rem 0; font-size: 0.95rem; color: var(--text-muted); }
   .error-msg { color: var(--error); margin: 1rem 0; }
 
-  /* Loading overlay (no fake progress) */
-  .loading-overlay {
-    position: fixed; inset: 0;
-    background: rgba(243, 246, 245, 0.85);
-    display: none;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    z-index: 100;
-  }
-  .loading-overlay.show { display: flex; }
   .spinner {
     width: 32px; height: 32px;
     border: 3px solid var(--border);
@@ -421,7 +391,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .loading-overlay { text-align: center; padding: 1rem; }
   @media (max-width: 699px) {
     .page { padding: 1rem .75rem; }
-    .steps { gap: .25rem; margin-bottom: 1rem; }
+
     .step { padding: .65rem .1rem; font-size: .83rem; }
     .search-card, .supplier-card, #counterSection { padding: 1rem; margin-bottom: 1rem; }
     .search-form { flex-direction: column; align-items: stretch; gap: .75rem; }
@@ -432,25 +402,103 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     button { width: 100%; padding-inline: .6rem; }
     .best-badge { margin: .25rem 0; }
   }
+  aside { position:fixed; inset:0 auto 0 0; width:244px; background:var(--text); color:white;
+    padding:2rem 1rem; display:flex; flex-direction:column; }
+  .brand { font:700 1.55rem "Bricolage Grotesque",system-ui; display:flex; align-items:center; gap:.7rem; margin:0 .6rem 3rem; }
+  .brand svg { color:var(--best); }
+  nav button { display:flex; align-items:center; width:100%; color:#E7F2EF; background:none;
+    padding:.9rem 1rem; margin:.35rem 0; }
+  nav button span { margin-left:.25em; }
+  nav button:hover { background:var(--primary-hover); }
+  nav button[aria-current] { background:var(--primary); color:white; }
+  nav button:focus-visible { outline:2px solid var(--best); }
+  nav svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; margin-right:.8rem; }
+  footer { margin:auto .65rem 0; font-size:.86rem; color:var(--border); }
+  body { padding-left:244px; }
+  .page { padding:0 4vw 3rem; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:1.5rem 0;
+    border-bottom:1px solid var(--border); margin-bottom:2rem; font-size:.93rem; }
+  .search-card { padding:0; background:none; border:0; }
+  .hero { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin:2.5rem 0 1.8rem; }
+  .hero h1, #heading { font-size:clamp(2rem,3.6vw,3.3rem); text-wrap:balance; letter-spacing:-.035em; line-height:1.08; max-width:17ch; margin:.7rem 0; }
+  .hero p, #context { font-size:1.05rem; max-width:48ch; margin:0; color:var(--text); }
+  .shop { width:32%; flex-shrink:0; }
+  small { font-size:.76rem; font-weight:600; letter-spacing:.13em; color:var(--primary); }
+  .search-form, .tips, #loadingOverlay { padding:1.65rem; background:white; border:1px solid var(--border); border-radius:14px; }
+  .search-form { box-shadow:0 5px 16px #16302B09; }
+  .guide { margin-top:2.6rem; }
+  .guide h2 { margin-bottom:1rem; font-size:1.35rem; }
+  .tips { display:grid; grid-template-columns:repeat(3,1fr); font-size:.94rem; }
+  .tips div { padding:0 1.5rem; border-left:1px solid var(--border); }
+  .tips div:first-child { padding-left:0; border:0; }
+  .tips div:last-child { padding-right:0; }
+  .tips h3 { margin:.4rem 0; }
+  #loadingOverlay { margin-top:1rem; display:flex; align-items:center; gap:1rem; }
+  .spinner { flex-shrink:0; }
+  #elapsed { margin-left:auto; font-variant-numeric:tabular-nums; }
+  #actions { margin:1.3rem 0; }
+  main:not([data-screen="ask"]) details, main:not([data-screen="compare"]) table,
+  main:not([data-screen="negotiate"]) :is(.reply-section,.counter-section) { display:none; }
+  main:not([data-screen="negotiate"]) .best-offer { background:white; border-color:var(--border); }
+  @media(max-width:1000px) {
+    body { padding:0; }
+    aside { position:sticky; top:0; width:100%; padding:.65rem; z-index:2; }
+    .brand { font-size:1.15rem; margin:0 auto .5rem; }
+    .brand svg { width:24px; }
+    nav { display:flex; }
+    nav button { flex-direction:column; font-size:.82rem; padding:.35rem 0; margin:0; }
+    nav svg { margin:0; }
+    footer,nav button span { display:none; }
+    header { margin-bottom:1rem; padding:1rem 0; font-size:.82rem; }
+    .hero { margin:1.25rem 0; }
+  }
+  @media(max-width:699px) {
+    .shop { display:none; }
+    .search-form,.tips,#loadingOverlay { padding:1rem; }
+    .tips { grid-template-columns:1fr; gap:1.25rem; }
+    .tips div { border:0; padding:0; }
+    .tips small { float:left; margin:.3rem .75rem 0 0; }
+    .tips h3 { margin:0 0 .25rem; }
+    .guide { margin-top:1.5rem; }
+    .hero p { font-size:1rem; }
+    .region { display:none; }
+  }
 </style>
 </head>
 <body>
-  <div class="loading-overlay" id="loadingOverlay" role="status">
-    <div class="spinner"></div>
-    <p style="color: var(--text); margin-top: 0.75rem; font-size: 1rem;">Checking product pages and preparing drafts…</p>
-  </div>
-
-  <div class="page">
-    <div class="steps">
-      <div class="step" id="step-find">Find</div>
-      <div class="step" id="step-compare">Compare</div>
-      <div class="step" id="step-ask">Ask</div>
-      <div class="step" id="step-negotiate">Negotiate</div>
-    </div>
-
+  <aside>
+    <div class="brand"><svg viewBox="0 0 36 36" width="35" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round" aria-hidden="true"><path d="M3 11L18 3l15 8v15l-15 8-15-8zM3 11l15 8 15-8M18 19v15M11 7l15 8v7"/></svg>BazaarIntel</div>
+    <nav aria-label="Sourcing workflow">
+      <button data-view="find"><svg><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Find<span> suppliers</span></button>
+      <button data-view="compare"><svg><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 10h18"/></svg>Compare</button>
+      <button data-view="ask"><svg><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 6 9 7 9-7"/></svg>Quote<span> requests</span></button>
+      <button data-view="negotiate"><svg><path d="M4 4h16v13H9l-5 4zM8 9h8M8 13h5"/></svg>Replies</button>
+    </nav>
+    <footer>Supplier discovery by <b>Olostep</b></footer>
+  </aside>
+  <main class="page" data-screen="find">
+    <header><span>Workspace &nbsp; / &nbsp; <b id="crumb">Find suppliers</b></span><span class="region">🇵🇰 &nbsp; Pakistan</span></header>
     <div class="search-card">
-      <h1>Find suppliers for your stock</h1>
-      <p>Enter the product model and quantity. We&rsquo;ll find Pakistani suppliers, compare their prices, and help you draft quote requests.</p>
+      <div class="hero">
+        <div><small>SUPPLIER FINDER</small>
+        <h1>Find suppliers for your stock</h1>
+        <p>Search Pakistani sellers by model number and check prices against the original listings.</p></div>
+        <svg class="shop" viewBox="0 0 280 180" aria-hidden="true">
+          <circle cx="151" cy="92" r="85" fill="#E7F2EF"/>
+          <g stroke="#16302B" stroke-width="3" stroke-linejoin="round">
+            <path fill="white" d="M62 62h145v98H62z"/>
+            <path fill="#E7F2EF" d="M77 89h64v48H77zM156 89h37v71h-37z"/>
+            <path d="M109 89v48m54-17v10M28 160h228" stroke-linecap="round"/>
+            <path fill="#0F6B55" d="M48 65l19-39h135l19 39v7q-17 19-35 0-17 19-34 0-17 19-35 0-17 19-34 0-18 19-35 0z"/>
+            <path fill="white" d="M83 72v-7l11-39h27l-4 39v7q-17 19-34 0zm69 0v-7l-4-39h27l11 39v7q-17 19-34 0z"/>
+            <path d="M48 65h173"/>
+            <path fill="#F2B705" d="M33 129h46v31H33zM79 129h39v31H79zM56 99h39v30H56z"/>
+            <path d="M56 129v12m42-12v12M75 99v12"/>
+            <path fill="#0F6B55" d="M227 132q-30-18-18-30 13 1 18 30 2-41 19-36 8 15-19 36z"/>
+            <path fill="#F2B705" d="M211 132h32l-5 28h-22z"/>
+          </g>
+        </svg>
+      </div>
       <form id="runForm" class="search-form">
         <div class="form-group">
           <label for="product">Product model</label>
@@ -460,12 +508,26 @@ _HTML_PAGE = r"""<!DOCTYPE html>
           <label for="quantity">Quantity</label>
           <input type="number" id="quantity" value="10" min="1" max="999999999" required placeholder="10">
         </div>
-        <button type="submit" class="primary" id="submitBtn">Find suppliers</button>
+        <button type="submit" class="primary" id="submitBtn">Find suppliers &nbsp; →</button>
       </form>
+      <div id="loadingOverlay" class="hidden">
+        <div class="spinner"></div><div role="status"><strong>Finding suppliers and preparing drafts…</strong><br>Checking up to five pages can take a few minutes.</div>
+        <b id="elapsed"></b>
+      </div>
       <div id="status" role="status"></div>
+      <section class="guide">
+        <h2>After your search</h2>
+        <div class="tips">
+          <div><small>01</small><h3>Compare listings</h3>Check model numbers, contacts and prices at the source.</div>
+          <div><small>02</small><h3>Request quotes</h3>Review each draft and send it yourself when ready.</div>
+          <div><small>03</small><h3>Compare replies</h3>Paste supplier replies to compare unit prices and draft counter-offers.</div>
+        </div>
+      </section>
     </div>
-
     <div id="results" class="hidden">
+      <h1 id="heading" tabindex="-1"></h1>
+      <p id="context"></p>
+      <div id="actions"><button class="primary" id="next"></button></div>
       <div id="suppliersList"></div>
 
       <div id="counterSection" class="hidden" style="margin-top: 1.5rem;">
@@ -477,12 +539,11 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         <div id="counterResults" role="status" class="counter-summary hidden"></div>
       </div>
     </div>
-  </div>
+  </main>
 
   <script>
     let currentSuppliers = [];
     let currentMessages = {};
-    markStep("find");
     let currentProduct = "";
     let currentQuantity = 1;
 
@@ -519,17 +580,26 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     const sampleBox = document.getElementById("samples");
     const sampleBtn = document.getElementById("loadSamples");
 
+    const page = document.querySelector("main");
+    const nav = document.querySelectorAll("nav button");
+    const next = document.getElementById("next");
+    const titles = {find:"Find suppliers", compare:"Compare suppliers", ask:"Quote requests", negotiate:"Supplier replies"};
+    let timer;
     function setLoading(show) {
-      document.getElementById("product").disabled = show;
-      document.getElementById("quantity").disabled = show;
-      if (show) {
-        loadingOverlay.classList.add("show");
-        submitBtn.disabled = true;
-        statusEl.textContent = "Checking product pages and preparing drafts…";
-      } else {
-        loadingOverlay.classList.remove("show");
-        submitBtn.disabled = false;
-      }
+      clearInterval(timer);
+      for (const field of document.getElementById("runForm").elements) field.disabled = show;
+      loadingOverlay.classList.toggle("hidden", !show);
+      document.getElementById("runForm").setAttribute("aria-busy", show);
+      nav.forEach(btn => btn.disabled = show);
+      if (!show) return;
+      loadingOverlay.scrollIntoView({block:"nearest"});
+      const start = performance.now();
+      const tick = () => {
+        const seconds = Math.floor((performance.now() - start) / 1000);
+        document.getElementById("elapsed").textContent = Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2,"0");
+      };
+      tick();
+      timer = setInterval(tick, 1000);
     }
 
     async function runPipeline(event) {
@@ -542,18 +612,11 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         statusEl.style.color = "var(--error)";
         return;
       }
-      suppliersList.classList.remove("hidden");
-      markStep("find");
+      if ([...document.querySelectorAll(".reply-textarea")].some(el => el.value.trim()) &&
+          !confirm("A new search replaces your pasted replies. Continue?")) return;
       setLoading(true);
-      sampleBox.classList.add("hidden");
-      sampleBtn.textContent = "Load sample replies (SIMULATED)";
       statusEl.textContent = "";
       statusEl.style.color = "";
-      resultsEl.classList.add("hidden");
-      counterSection.classList.add("hidden");
-      counterResults.classList.add("hidden");
-      counterResults.innerHTML = "";
-
       try {
         const res = await fetch("/api/run", {
           method: "POST",
@@ -562,22 +625,23 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         });
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check your input and retry.");
-        currentSuppliers = data.suppliers || [];
-        currentMessages = data.quote_requests || {};
-
-        currentProduct = data.product_model || product;
-        currentQuantity = data.quantity || quantity;
-        renderResults();
-        resultsEl.classList.remove("hidden");
-        const count = currentSuppliers.length;
-        if (count) {
-          counterSection.classList.remove("hidden");
-          markStep("compare");
+        if (!data.suppliers?.length) {
+          statusEl.textContent = "No verified suppliers found. Check the model number or try another spelling." +
+            (data.skipped ? " Could not verify " + data.skipped + " page(s)." : "");
+          return;
         }
-        statusEl.textContent = (count ? count + " supplier" + (count === 1 ? "" : "s") +
-          " for " + currentProduct + " × " + currentQuantity + ". Select a value to check its source." :
-          "No verified suppliers found. Check the model number or try a different spelling.") +
-          (data.skipped ? " Could not verify " + data.skipped + " page(s)." : "");
+        currentSuppliers = data.suppliers;
+        currentMessages = data.quote_requests || {};
+        currentProduct = data.product_model;
+        currentQuantity = data.quantity;
+        sampleBox.classList.add("hidden");
+        sampleBtn.textContent = "Load sample replies (SIMULATED)";
+        resetComparison();
+        renderResults();
+        document.getElementById("context").textContent = currentProduct + " × " + currentQuantity +
+          " · " + currentSuppliers.length + (currentSuppliers.length === 1 ? " supplier" : " suppliers") +
+          (data.skipped ? " · " + data.skipped + " unverified page(s) skipped" : "");
+        markStep("compare");
       } catch (err) {
         statusEl.textContent = "Error: " + err.message;
         statusEl.style.color = "var(--error)";
@@ -587,16 +651,28 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     }
 
     function markStep(step) {
-      document.querySelectorAll(".step").forEach(s => s.classList.remove("done", "current"));
-      const order = ["find", "compare", "ask", "negotiate"];
-      const idx = order.indexOf(step);
-      order.slice(0, idx).forEach(s => {
-        const el = document.getElementById("step-" + s);
-        if (el) el.classList.add("done");
+      const find = step === "find";
+      const replies = step === "negotiate";
+      const empty = !currentSuppliers.length;
+      page.dataset.screen = step;
+      nav.forEach(btn => {
+        if (btn.dataset.view === step) btn.setAttribute("aria-current","page");
+        else btn.removeAttribute("aria-current");
       });
-      const cur = document.getElementById("step-" + step);
-      if (cur) cur.classList.add("current");
+      document.getElementById("crumb").textContent = titles[step];
+      document.querySelector(".search-card").classList.toggle("hidden", !find);
+      resultsEl.classList.toggle("hidden", find);
+      document.getElementById("heading").textContent = titles[step];
+      if (empty) document.getElementById("context").textContent = "Find suppliers first to see listings, review drafts and compare replies.";
+      counterSection.classList.toggle("hidden", !replies || empty);
+      suppliersList.classList.toggle("hidden", replies && !sampleBox.classList.contains("hidden"));
+      next.classList.toggle("hidden", replies && !empty);
+      next.textContent = empty ? "Find suppliers →" : step === "compare" ? "Review quote requests →" : "Enter replies →";
+      next.onclick = () => markStep(empty ? "find" : step === "compare" ? "ask" : "negotiate");
+      window.scrollTo(0,0);
     }
+    nav.forEach(btn => btn.onclick = () => markStep(btn.dataset.view));
+    markStep("find");
 
     function renderResults() {
       suppliersList.innerHTML = "";
@@ -645,7 +721,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
             <textarea class="counter-textarea" aria-label="Counter-offer" rows="4" readonly id="counterText-${id}"></textarea>
             <div class="draft-actions"><button class="secondary" data-target="counterText-${id}">Copy draft</button></div>
           </div>`;
-        card.querySelector("details").ontoggle = e => { if (e.target.open) markStep("ask"); };
+        card.querySelector("details").open = true;
         if (mobile) card.querySelector(".whatsapp").onclick = () =>
           window.open(waLink(mobile, draft), "_blank", "noopener,noreferrer");
         suppliersList.appendChild(card);
@@ -678,7 +754,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       resetComparison();
       const active = sampleBox.classList.toggle("hidden") === false;
       sampleBtn.textContent = active ? "Return to supplier replies" : "Load sample replies (SIMULATED)";
-      markStep(active ? "negotiate" : "ask");
+
       suppliersList.classList.toggle("hidden", active);
       sampleBox.innerHTML = active ? samples.map((text,i) =>
         "<p><strong>Supplier " + "ABC"[i] + " · SIMULATED</strong><br>" + esc(text) + "</p><br>").join("") : "";
@@ -690,7 +766,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       document.querySelectorAll(".counter-section").forEach(el => el.classList.add("hidden"));
       document.querySelectorAll(".best-offer").forEach(el => el.classList.remove("best-offer"));
     }
-    suppliersList.addEventListener("input", () => { resetComparison(); markStep("ask"); });
+    suppliersList.addEventListener("input", resetComparison);
 
     counterBtn.addEventListener("click", async () => {
       resetComparison();
@@ -717,7 +793,8 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       }
       counterBtn.disabled = sampleBtn.disabled = submitBtn.disabled = true;
       document.querySelectorAll(".reply-textarea").forEach(el => el.readOnly = true);
-      counterResults.textContent = "Comparing replies…";
+      counterResults.innerHTML = '<div class="spinner"></div> Comparing replies…';
+      counterResults.scrollIntoView({block:"nearest"});
       try {
         const res = await fetch("/api/counter-offer", {
           method: "POST", headers: {"Content-Type":"application/json"},
@@ -745,7 +822,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         }
         counterResults.insertAdjacentHTML("beforeend", "<p>Check discounts, minimum orders and delivery separately." +
           (simulated ? "" : " Review the drafts under each reply.") + "</p>");
-        markStep("negotiate");
+
       } catch {
         counterResults.textContent = "Could not compare replies. Your text is still here. Try again.";
       } finally {
