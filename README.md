@@ -29,7 +29,7 @@ Create a local `.env` in the `bazaarintel` directory. Fill in the first line for
 
 ```dotenv
 OLOSTEP_API_KEY=
-LLM_BASE_URL=https://openrouter.ai/api/v1
+LLM_BASE_URL=
 LLM_API_KEY=
 LLM_MODEL=
 ```
