@@ -4,11 +4,11 @@
 
 Built for the Olostep *Agents at Work* hackathon.
 
-A shop owner looking for ten laptops can spend hours opening product pages, copying phone numbers and checking whether two prices refer to the same configuration. BazaarIntel starts with a model and quantity and brings that work into one page. The owner reviews every message and decides what to send.
+A shop owner looking for ten laptops can spend hours opening product pages, copying phone numbers and checking whether two prices refer to the same configuration. BazaarIntel starts with a product or service, quantity and supplier location and brings that work into one page. The owner reviews every message and decides what to send.
 
 ## Try the workflow
 
-1. **Find suppliers.** Enter `Dell XPS 13` and a quantity of `10`. BazaarIntel searches for Pakistani sellers and checks up to five product pages.
+1. **Find suppliers.** Enter `Dell XPS 13` and a quantity of `10`. Try cotton fabric or printing services, too. Pakistan is the default location. Choose a city, country or Worldwide. The optional Remember location setting stores only that preference in your browser.
 2. **Compare listings.** Follow the links beside contact details, model, price, minimum order and discounts to inspect the original page. Missing or unverified details show as **Not listed**.
 3. **Request quotes.** Review a draft for each seller. Copy it or open WhatsApp with the draft prefilled when a mobile number is available.
 4. **Negotiate.** Paste replies to compare quoted unit prices and review a counter-offer for each seller. To explore this step without contacting anyone, use **Load sample replies (SIMULATED)** after a successful search. Supplier A, B and C stay separate from real sellers.
@@ -44,7 +44,7 @@ Open [Supplier Finder on localhost](http://127.0.0.1:8139/). The interface is a 
 
 | Stage | What happens |
 | --- | --- |
-| Discovery | `POST /v1/searches` requests up to 25 results for the model plus Pakistani wholesale search terms. Filters screen out known marketplaces, social sites and editorial pages. |
+| Discovery | `POST /v1/searches` requests up to 25 results per query. The agent can change strategy after rejected pages or too few usable results, with up to three searches per run. Expand Search activity to inspect decisions. Filters screen out known marketplaces, social sites and editorial pages. |
 | Extraction | `POST /v1/scrapes` retrieves structured fields through `llm_extract` and Markdown from up to five distinct hosts. A failed page is skipped. |
 | Verification | The pipeline checks the HTTP status, looks for extracted values in the page text and attaches the product URL to each displayed value. |
 | Repeat searches | Local caches reuse successful searches by query and scrapes by URL. Cached pages can become stale. Check the source before ordering. |

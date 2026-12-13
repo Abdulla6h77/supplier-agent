@@ -27,7 +27,7 @@ EXTRACT_SCHEMA = {
     "type": "object",
     "properties": {
         "supplier_name": {"type": "string"},
-        "model": {"type": "string", "description": "Full primary product model with brand and variant code. Empty for category pages."},
+        "model": {"type": "string", "description": "Copy the full primary model and variant verbatim. For unnumbered goods or services copy the specific offering verbatim. Leave empty for generic directories."},
         "phone": {"type": "string"},
         "whatsapp": {"type": "string"},
         "email": {"type": "string"},
@@ -52,7 +52,7 @@ EXCLUDE_DOMAINS = {
     "amazon.in", "ebay.com", "aliexpress.com", "alibaba.com",
     "yellowpages.com", "justdial.com", "tradeindia.com", "indiamart.com",
     "exporthub.com", "kompass.com", "europages.co.uk",
-    "alahdeen.com", "oglob.com", "pakwheels.com", "zameen.com",
+    "fibre2fashion.com", "textilepages.com", "alahdeen.com", "oglob.com", "pakwheels.com", "zameen.com",
 }
 
 
@@ -74,7 +74,7 @@ def _is_excluded(url: str, title: str = "", description: str = "") -> bool:
         parsed = urlparse(url)
         if (parsed.scheme not in ("http", "https") or parsed.username is not None
                 or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", d)
-                or parsed.port not in (None, 80, 443) or not parsed.path.strip("/")
+                or parsed.port not in (None, 80, 443)
                 or re.search(r"[\s\\]", url)):
             return True
     except ValueError:
@@ -82,49 +82,55 @@ def _is_excluded(url: str, title: str = "", description: str = "") -> bool:
     if any(d == host or d.endswith("." + host) for host in EXCLUDE_DOMAINS):
         return True
     return bool(re.search(
-        r"\b(blog|news|forums?|reviews?|directory|classifieds?|marketplace|compare|vs|"
-        r"guides?|product-tag|product-category|collections|support|manual|pdf|top 10)\b",
+        r"\b(blog|news|forums?|buyers?|reviews?|directory|classifieds?|marketplace|compare|vs|"
+        r"guides?|product-tag|support|manual|pdf|top 10)\b",
         title + " " + parsed.path, re.I))
 
 
-def discover_suppliers(product_model: str) -> list[str]:
-    """Discover supplier URLs for the product in Pakistan via Olostep search.
+def _terms(text):
+    words = re.findall(r"[^\W_]+", text.casefold())
+    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us")) else w
+            for w in words if w not in {"for", "of", "the", "a", "and"}}
 
-    Skips directories, social media, marketplaces and non-Pakistani sites.
-    Keeps one result per domain. Returns up to 5 URLs.
-    """
-    query = f"{product_model} supplier Pakistan price wholesale"
-    links = search_links(query, limit=25) or []
-    seen: set[str] = set()
-    results: list[str] = []
-    for link in links:
-        if not isinstance(link, dict) or not isinstance(link.get("url"), str):
+
+def _relevant(item, text):
+    tokens = _terms(item)
+    if not tokens:
+        return False
+    if any(c.isdigit() for c in item):
+        pattern = r"[\s_/-]*".join(map(re.escape, re.split(r"[\s_/-]+", item)))
+        return bool(re.search(r"(?<!\w)" + pattern + r"(?!\w)", text, re.I))
+    return tokens <= _terms(text)
+
+
+def _market_match(market, url, text):
+    return (market.casefold() == "worldwide" or
+            (market.casefold() == "pakistan" and _domain(url).endswith(".pk")) or
+            bool(re.search(r"(?<!\w)" + re.escape(market) + r"(?!\w)", text, re.I)))
+
+
+TRADE = re.compile(
+    r"/products?/|\b(prices?|buy|orders?|stock|pkr|rs|shop|wholesale|suppliers?|"
+    r"manufactur\w*|distribut\w*|exporters?|services?|providers?|quotes?|quotation|"
+    r"book|enquire|factory|packaging|add to cart|request a quote)\b", re.I)
+
+
+def discover_suppliers(product_model, query, market):
+    candidates = []
+    for link in search_links(query, limit=25) or []:
+        if not isinstance(link, dict):
             continue
-        url = link["url"]
-        title = link.get("title", "") or ""
-        description = link.get("description", "") or ""
-        if not isinstance(title, str) or not isinstance(description, str):
+        url, title, desc = (link.get(k) or "" for k in ("url", "title", "description"))
+        if not all(isinstance(x, str) for x in (url, title, desc)):
             continue
-        model_pattern = r"[\s_/-]*".join(map(re.escape, re.split(r"[\s_/-]+", product_model)))
-        if not re.search(r"(?<!\w)" + model_pattern + r"(?!\w)", title, re.I):
+        if _is_excluded(url, title, desc):
             continue
-        if not re.search(r"/products?/|/laptops/|\b(price|buy|order|stock|pkr|rs|shop|wholesale)\b",
-                         url + " " + title + " " + description, re.I):
+        text = title + " " + desc
+        if not _relevant(product_model, text) or not TRADE.search(url + " " + text):
             continue
-        d = _domain(url)
-        if d in seen:
-            continue
-        if _is_excluded(url, title, description):
-            continue
-        # Prefer Pakistani sites (.pk) or sites mentioning Pakistan.
-        is_pak = d.endswith(".pk") or "pakistan" in (title + " " + description).lower()
-        if not is_pak:
-            continue
-        seen.add(d)
-        results.append(url)
-        if len(results) >= 5:
-            break
-    return results
+        if _market_match(market, url, text):
+            candidates.append((not _relevant(product_model, title), url))
+    return [url for _, url in sorted(candidates, key=lambda pair: pair[0])]
 
 
 CACHE_DIR = Path(__file__).resolve().parent / ".llm_cache"
@@ -210,7 +216,7 @@ def _extract_fields(
     return fields
 
 
-def scrape_site(site: str, product_model: str) -> dict[str, Any] | None:
+def scrape_site(site: str, product_model: str, market="Pakistan") -> dict[str, Any] | None:
     data, err = scrape_safe(site, schema=EXTRACT_SCHEMA)
     if err or not isinstance(data, dict) or data.get("url", site) != site:
         return None
@@ -222,17 +228,18 @@ def scrape_site(site: str, product_model: str) -> dict[str, Any] | None:
         return None
     fields = _extract_fields(data, product_model)
     model = fields["model"]
-    requested = _normalize_model(product_model)
-    if not requested or not re.search(
-        r"(?<!\w)" + r"[\s_/-]*".join(map(re.escape, re.split(r"[\s_/-]+", product_model)))
-        + r"(?!\w)", model, re.I) or fields["model"] == MISSING:
-        return None
     markdown = result.get("markdown_content") or ""
     if not markdown or re.search(r"(?im)^# (page not found|404|access denied)", markdown):
         return None
+    if not _market_match(market, site, markdown) or not TRADE.search(markdown):
+        return None
+    if model == MISSING or not _relevant(product_model, model):
+        return None
     for key in ("phone", "whatsapp"):
-        if re.search(r"0{7}$", re.sub(r"\D", "", fields[key])):
+        if re.search(r"0{7}$|[xX*]{3,}", re.sub(r"[\s()+-]", "", fields[key])):
             fields[key] = MISSING
+    if re.search(r"(?i)[x*]{3,}", fields["email"]):
+        fields["email"] = MISSING
     if not re.search(r"(?i)\b(?:minimum order|moq)\b.{0,25}?" +
                      re.escape(fields["minimum_order"]) + r"\b", markdown):
         fields["minimum_order"] = MISSING
@@ -251,19 +258,74 @@ def scrape_site(site: str, product_model: str) -> dict[str, Any] | None:
     })
 
 
-def find_suppliers(product_model: str):
-    suppliers = []
-    failed = 0
-    for url in discover_suppliers(product_model):
+def find_suppliers(product_model: str, market="Pakistan", trace=None):
+    """Choose the next search or scrape from observations, within a fixed budget."""
+    log = trace if trace is not None else []
+    region = "" if market.casefold() == "worldwide" else " " + market
+    service = re.search(r"\b(services?|repair|cleaning|printing|delivery|logistics|consulting|rental)\b",
+                        product_model, re.I)
+    queries = [
+        f"{product_model} supplier{region} price wholesale" if not service else
+        f"{product_model}{region} service provider quote",
+        f'"{product_model}"{region} ' + ("company contact" if service else "manufacturer distributor contact"),
+        f"{product_model}{region} " + ("booking rates" if service else "exporter bulk order"),
+    ]
+    suppliers, pending = [], []
+    tried, accepted, hosts = set(), set(), set()
+    misses = searches = 0
+    while len(tried) < 5:
+        # After repeated misses, prioritize a different route before spending the last pages.
+        if queries and (not pending or misses >= 2):
+            reachable = sum(any(row.get(k, MISSING) != MISSING
+                                for k in ("email", "phone", "whatsapp")) for row in suppliers)
+            if not pending and reachable >= 3:
+                break
+            if searches:
+                if misses >= 2:
+                    log.append("Changing search after two rejected pages.")
+                    queries.sort(key=lambda q: "contact" not in q)
+                elif not reachable:
+                    log.append("Looking for direct contact details.")
+                else:
+                    log.append("Looking for additional sources.")
+                    queries.sort(key=lambda q: "contact" in q)
+            query = queries.pop(0)
+            searches += 1
+            misses = 0
+            try:
+                urls = discover_suppliers(product_model, query, market)
+            except (OlostepError, ValueError, TypeError, AttributeError, OSError):
+                log.append(f"Search unavailable — {query}")
+                if not suppliers and not pending:
+                    raise
+                continue
+            fresh = [url for url in dict.fromkeys(urls) if url not in tried and _domain(url) not in hosts]
+            pending = list(dict.fromkeys(fresh + pending))
+            log.append(f"Search — {query} · {len(fresh)} candidate links")
+            continue
+        if not pending:
+            break
+        url = pending.pop(0)
+        host = _domain(url)
+        if host in hosts or url in tried:
+            continue
+        tried.add(url)
+        hosts.add(host)
         try:
-            row = scrape_site(url, product_model)
+            row = scrape_site(url, product_model, market)
         except (ValueError, TypeError, AttributeError, OSError, OlostepError):
             row = None
-        if row:
+        name = row.get("supplier_name", host).casefold() if row else ""
+        if row and name not in accepted:
             suppliers.append(row)
+            accepted.add(name)
+            misses = 0
+            log.append(f"Kept — {host}")
         else:
-            failed += 1
-    return suppliers, failed
+            misses += 1
+            log.append(f"Skipped — {host} · duplicate or insufficient evidence")
+    log.append(f"Finished · Searches: {searches} · Pages checked: {len(tried)} · Suppliers: {len(suppliers)}")
+    return suppliers, len(tried) - len(suppliers)
 
 
 # ---------------------------------------------------------------------------

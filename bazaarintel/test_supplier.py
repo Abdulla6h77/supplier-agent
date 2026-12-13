@@ -18,7 +18,7 @@ class SupplierTests(unittest.TestCase):
         self.assertTrue(p._is_excluded("javascript:void(0)"))
 
     def test_partial_failure(self):
-        with patch.object(p, "discover_suppliers", return_value=["first", "second"]), \
+        with patch.object(p, "discover_suppliers", return_value=["https://first.test", "https://second.test"]), \
              patch.object(p, "scrape_site", side_effect=[p.OlostepError(), {"site": "second"}]):
             self.assertEqual(p.find_suppliers("Dell"), ([{"site": "second"}], 1))
 
@@ -40,3 +40,26 @@ class SupplierTests(unittest.TestCase):
         for qty in ("0", "-1", "1.5"):
             with self.assertRaises(app.HTTPException):
                 app.Order(quantity=qty).units()
+
+    def test_replan_after_rejections(self):
+        urls = [f"https://{i}.test/product" for i in range(10)]
+        with patch.object(p, "discover_suppliers", side_effect=[urls[:5], urls[5:], []]) as search, \
+             patch.object(p, "scrape_site", return_value=None) as check:
+            self.assertEqual(p.find_suppliers("cotton fabric", "Worldwide"), ([], 5))
+            self.assertEqual(search.call_count, 3)
+            self.assertEqual(check.call_count, 5)
+            self.assertEqual(check.call_args_list[2].args[0], urls[5])
+            self.assertNotIn("Pakistan", search.call_args.args[1])
+
+    def test_unmodelled_and_market(self):
+        self.assertTrue(p._relevant("cotton bags", "Bag made from cotton"))
+        self.assertFalse(p._relevant("cotton bags", "plastic bags"))
+        self.assertFalse(p._market_match("Lahore", "https://example.pk", "Karachi"))
+        self.assertTrue(p._market_match("Worldwide", "https://example.com", ""))
+        self.assertFalse(p._model_matches("cotton bags", "cotton bags large"))
+
+    def test_service_strategy(self):
+        with patch.object(p, "search_links", return_value=[]) as search:
+            self.assertEqual(p.find_suppliers("printing services", "Lahore"), ([], 0))
+            self.assertIn("service provider", search.call_args_list[0].args[0])
+            self.assertTrue(all("Lahore" in call.args[0] for call in search.call_args_list))

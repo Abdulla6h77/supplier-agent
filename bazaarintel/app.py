@@ -22,6 +22,7 @@ class Order(BaseModel):
 
 class Search(Order):
     product: StrictStr
+    market: StrictStr = "Pakistan"
 
 
 class Comparison(Order):
@@ -31,7 +32,7 @@ class Comparison(Order):
 
 def model_name(value):
     if not value.strip() or not re.search(r"\w", value) or "\n" in value:
-        raise HTTPException(422, "Enter a product model.")
+        raise HTTPException(422, "Enter a product or service.")
     return value.strip()
 
 
@@ -44,11 +45,15 @@ def home():
 def run(body: Search):
     product = model_name(body.product)
     quantity = body.units()
+    market = " ".join(body.market.split())
+    if not market or len(market) > 80 or not any(c.isalpha() for c in market):
+        raise HTTPException(422, "Enter a city, country or Worldwide.")
+    trace = []
     try:
-        suppliers, skipped = find_suppliers(product)
+        suppliers, skipped = find_suppliers(product, market, trace)
     except (OlostepError, ValueError, TypeError, AttributeError, OSError):
         raise HTTPException(502, "Supplier search failed. Check Olostep access and try again.")
-    return dict(product_model=product, quantity=quantity, suppliers=suppliers, skipped=skipped,
+    return dict(product_model=product, market=market, trace=trace, quantity=quantity, suppliers=suppliers, skipped=skipped,
                 quote_requests=draft_quote_requests(suppliers, product, quantity))
 
 
@@ -437,7 +442,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   .spinner { flex-shrink:0; }
   #elapsed { margin-left:auto; font-variant-numeric:tabular-nums; }
   #actions { margin:1.3rem 0; }
-  main:not([data-screen="ask"]) details, main:not([data-screen="compare"]) table,
+  main:not([data-screen="ask"]) .draft-section, main:not([data-screen="compare"]) table,
   main:not([data-screen="negotiate"]) :is(.reply-section,.counter-section) { display:none; }
   main:not([data-screen="negotiate"]) .best-offer { background:white; border-color:var(--border); }
   @media(max-width:1000px) {
@@ -463,6 +468,14 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     .hero p { font-size:1rem; }
     .region { display:none; }
   }
+  .preferences { display:flex; flex-wrap:wrap; gap:.5rem 1rem; justify-content:space-between; font-size:.9rem; margin-top:.8rem; }
+  .preferences label { display:flex; align-items:center; gap:.5rem; }
+  #remember { min-height:0; width:1rem; height:1rem; accent-color:var(--primary); }
+  #research ol { padding-left:1.4rem; font-size:.92rem; }
+  @media(min-width:700px) {
+    .form-group:nth-child(2) { flex:0 0 6.5rem; }
+    .form-group:first-child { flex:1.4; }
+  }
 </style>
 </head>
 <body>
@@ -477,12 +490,12 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <footer>Supplier discovery by <b>Olostep</b></footer>
   </aside>
   <main class="page" data-screen="find">
-    <header><span>Workspace &nbsp; / &nbsp; <b id="crumb">Find suppliers</b></span><span class="region">🇵🇰 &nbsp; Pakistan</span></header>
+    <header><span>Workspace &nbsp; / &nbsp; <b id="crumb">Find suppliers</b></span><span class="region">Supplier research</span></header>
     <div class="search-card">
       <div class="hero">
         <div><small>SUPPLIER FINDER</small>
-        <h1>Find suppliers for your stock</h1>
-        <p>Search Pakistani sellers by model number and check prices against the original listings.</p></div>
+        <h1>Find the right suppliers</h1>
+        <p>Enter a product, material or service. The agent checks supplier pages and adjusts its search when evidence is thin.</p></div>
         <svg class="shop" viewBox="0 0 280 180" aria-hidden="true">
           <circle cx="151" cy="92" r="85" fill="#E7F2EF"/>
           <g stroke="#16302B" stroke-width="3" stroke-linejoin="round">
@@ -501,24 +514,31 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <form id="runForm" class="search-form">
         <div class="form-group">
-          <label for="product">Product model</label>
-          <input type="text" id="product" value="Dell XPS 13" required placeholder="e.g. Dell XPS 13">
+          <label for="product">Product or service</label>
+          <input type="text" id="product" value="Dell XPS 13" required placeholder="e.g. cotton fabric">
         </div>
         <div class="form-group">
           <label for="quantity">Quantity</label>
           <input type="number" id="quantity" value="10" min="1" max="999999999" required placeholder="10">
         </div>
+        <div class="form-group">
+          <label for="market">Supplier location</label>
+          <input id="market" value="Pakistan" list="markets" maxlength="80" required placeholder="City or country">
+          <datalist id="markets"><option>Pakistan</option><option>Worldwide</option></datalist>
+        </div>
         <button type="submit" class="primary" id="submitBtn">Find suppliers &nbsp; →</button>
       </form>
+      <div class="preferences"><label><input type="checkbox" id="remember"> Remember location on this browser</label>
+      <span>Enter “Worldwide” to search across countries.</span></div>
       <div id="loadingOverlay" class="hidden">
-        <div class="spinner"></div><div role="status"><strong>Finding suppliers and preparing drafts…</strong><br>Checking up to five pages can take a few minutes.</div>
+        <div class="spinner"></div><div role="status"><strong>Finding suppliers and preparing drafts…</strong><br>Running up to three searches and checking five pages can take a few minutes.</div>
         <b id="elapsed"></b>
       </div>
       <div id="status" role="status"></div>
       <section class="guide">
         <h2>After your search</h2>
         <div class="tips">
-          <div><small>01</small><h3>Compare listings</h3>Check model numbers, contacts and prices at the source.</div>
+          <div><small>01</small><h3>Compare listings</h3>Check offerings, contacts and prices at the source.</div>
           <div><small>02</small><h3>Request quotes</h3>Review each draft and send it yourself when ready.</div>
           <div><small>03</small><h3>Compare replies</h3>Paste supplier replies to compare unit prices and draft counter-offers.</div>
         </div>
@@ -527,6 +547,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
     <div id="results" class="hidden">
       <h1 id="heading" tabindex="-1"></h1>
       <p id="context"></p>
+      <details id="research" class="hidden"><summary>Search activity</summary><ol></ol></details>
       <div id="actions"><button class="primary" id="next"></button></div>
       <div id="suppliersList"></div>
 
@@ -602,13 +623,28 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       timer = setInterval(tick, 1000);
     }
 
+    const locationInput = document.getElementById("market");
+    const remember = document.getElementById("remember");
+    const preference = "bazaarintel.market";
+    function saveLocation() {
+      try {
+        if (remember.checked) localStorage.setItem(preference, locationInput.value.trim());
+        else localStorage.removeItem(preference);
+      } catch { remember.checked = false; remember.disabled = true; }
+    }
+    try {
+      const saved = localStorage.getItem(preference);
+      if (saved) { locationInput.value = saved; remember.checked = true; }
+    } catch { remember.disabled = true; }
+    remember.onchange = locationInput.onchange = saveLocation;
+
     async function runPipeline(event) {
       event.preventDefault();
       if (submitBtn.disabled) return;
       const product = document.getElementById("product").value.trim();
       const quantity = document.getElementById("quantity").value;
       if (!product) {
-        statusEl.textContent = "Please enter a product model.";
+        statusEl.textContent = "Please enter a product or service.";
         statusEl.style.color = "var(--error)";
         return;
       }
@@ -621,15 +657,23 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ product, quantity }),
+          body: JSON.stringify({ product, quantity, market:locationInput.value.trim() }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check your input and retry.");
         if (!data.suppliers?.length) {
-          statusEl.textContent = "No verified suppliers found. Check the model number or try another spelling." +
+          statusEl.textContent = "No suppliers verified. Try fewer keywords or broaden the location." +
             (data.skipped ? " Could not verify " + data.skipped + " page(s)." : "");
           return;
         }
+        const research = document.getElementById("research");
+        research.classList.remove("hidden");
+        research.open = false;
+        research.querySelector("ol").replaceChildren(...data.trace.map(line => {
+          const li = document.createElement("li");
+          li.textContent = line;
+          return li;
+        }));
         currentSuppliers = data.suppliers;
         currentMessages = data.quote_requests || {};
         currentProduct = data.product_model;
@@ -638,7 +682,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         sampleBtn.textContent = "Load sample replies (SIMULATED)";
         resetComparison();
         renderResults();
-        document.getElementById("context").textContent = currentProduct + " × " + currentQuantity +
+        document.getElementById("context").textContent = currentProduct + " × " + currentQuantity + " · " + data.market +
           " · " + currentSuppliers.length + (currentSuppliers.length === 1 ? " supplier" : " suppliers") +
           (data.skipped ? " · " + data.skipped + " unverified page(s) skipped" : "");
         markStep("compare");
@@ -695,7 +739,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         const rows = [
           [["Published price","published_prices"],["Minimum order","minimum_order"],
            ["Bulk discount","bulk_discounts"],["City","city"]],
-          [["Phone","phone"],["WhatsApp","whatsapp"],["Email","email"],["Model","model"]]
+          [["Phone","phone"],["WhatsApp","whatsapp"],["Email","email"],["Offering","model"]]
         ];
         const table = rows.map(row => "<tr>" + row.map(([label,key]) =>
           '<td><span class="detail-label">' + label + '</span>' + field(key) + '</td>').join("") + "</tr>").join("");
