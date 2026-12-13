@@ -37,6 +37,21 @@ All supplier web data comes from https://api.olostep.com/v1.
 - Each populated field links back to its product page. Prices, minimum orders and discounts require equality with the extracted model or offering after ignoring case, spaces, hyphens, underscores and slashes. Prices also require a single currency amount on its own line. The checks can miss valid details or misinterpret a page with multiple offers.
 - Successful searches and scrapes are stored in .olostep_cache by query and URL. Cache hits avoid new Olostep requests. Entries do not expire, so links and prices may become stale. New searches can take time and consume credits.
 
+### Optional deep research
+
+Select **Deep research** before searching. It is off by default. Search and Scrape still handle ordinary discovery. Open **Search activity** to see what ran and whether a job is pending.
+
+| Olostep endpoint | When the agent uses it |
+| --- | --- |
+| Map · POST /maps | A listing lacks phone or email and its cached Markdown has no usable contact link. Look for contact or wholesale paths on the supplier’s own host. |
+| Batch · POST /batches | Two contact links need uncached reads. Submit them together and retrieve the Markdown when available. A single link uses Scrape. |
+| Crawl · POST /crawls | A successful map finds no suitable link. Check one supplier site with a depth limit of one and at most two remaining pages. |
+| Answers · POST /answers | No supplier has passed verification after three attempted listings or the search queue is exhausted. Use citations as leads only. Check each selected page through Scrape before listing it. |
+
+The five-page budget covers direct listing checks and contact pages together. A job reserves its page allowance even if it fails or stays pending. Maps and the provider’s internal Answers research are separate. Answers can cost 20 credits per request. Other calls can also incur credits. See [Answers](https://docs.olostep.com/features/answers) and [Batch](https://docs.olostep.com/features/batches).
+
+Batch and Crawl run asynchronously. The app polls briefly, saves job IDs in the local cache and keeps existing results when optional research is unavailable. Repeat the same deep search later to check a pending job. The default batch window can be 20–25 minutes. New phone numbers and email addresses must appear in the same host’s contact page text. Click the individual value to see its source. Contact pages never supply product prices.
+
 ## Drafts and comparison limits
 
 The app requests quote questions in one OpenRouter batch using the model, quantity and public supplier details. It filters question lines and adds the requested model and quantity locally. Missing configuration, failed requests and incomplete drafts fall back to templates. A 429 can trigger one retry. Completed draft batches are cached in .llm_cache by request payload.

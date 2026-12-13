@@ -10,11 +10,12 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 # Make `import olostep_client` work when run as `python pipeline.py`.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import olostep_client as tools
 from olostep_client import scrape_safe, OlostepError, search_links
 
 # ---------------------------------------------------------------------------
@@ -258,7 +259,125 @@ def scrape_site(site: str, product_model: str, market="Pakistan") -> dict[str, A
     })
 
 
-def find_suppliers(product_model: str, market="Pakistan", trace=None):
+OPTIONAL_ERRORS = (OlostepError, KeyError, ValueError, TypeError, AttributeError, OSError)
+CONTACT_PATHS = ["/contact*", "/pages/contact*", "/wholesale*"]
+
+
+def _contact_url(url, site):
+    return (isinstance(url, str) and not _is_excluded(url)
+            and _domain(url) == _domain(site)
+            and re.match(r"^/(?:pages/)?(?:contact|wholesale)", urlparse(url).path, re.I))
+
+
+def _add_contacts(row, url, result):
+    """Accept only literal contact details from a supplier's own contact page."""
+    if not _contact_url(url, row["site"]) or not isinstance(result, dict):
+        return 0
+    meta = result.get("page_metadata") or {}
+    if not isinstance(meta, dict) or result.get("success") is False:
+        return 0
+    if str(meta.get("status_code", 200)) != "200":
+        return 0
+    text = result.get("markdown_content") or ""
+    if not isinstance(text, str) or re.search(r"(?im)^# (404|page not found|access denied)", text):
+        return 0
+    found = 0
+    for field, pattern in (
+        ("email", r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}\b"),
+        ("phone", r"(?:tel:|phone\s*:?\s*|call(?: us)?\s*:?\s*)(\+?\d[\d ().-]{6,21}\d)"),
+    ):
+        if row[field] != MISSING:
+            continue
+        for m in re.finditer(pattern, text, re.I):
+            value = m.group(1) if field == "phone" else m.group()
+            if re.search(r"(?i)[x*]{3,}|0{7}", value):
+                continue
+            if field == "phone" and not 8 <= len(re.sub(r"\D", "", value)) <= 15:
+                continue
+            if field == "email" and value.lower().endswith((".png", ".jpg", ".webp", ".svg")):
+                continue
+            row[field] = value
+            row["source_urls"][field] = url
+            found += 1
+            break
+    return found
+
+
+def _research_contacts(rows, budget, log):
+    mapped, unresolved = {}, []
+    for row in rows:
+        if len(mapped) + len(unresolved) >= min(2, budget):
+            break
+        if row["email"] != MISSING and row["phone"] != MISSING:
+            continue
+        site = row["site"]
+        root = urlparse(site)._replace(path="", params="", query="", fragment="").geturl()
+        cached = tools._load_cache(site) or {}
+        text = (cached.get("result") or {}).get("markdown_content") or ""
+        for link in re.findall(r"\]\(([^)\s]+)\)", text):
+            try:
+                candidate = urljoin(site, link)
+                if candidate != site and _contact_url(candidate, site):
+                    mapped[candidate] = row
+                    log.append(f"Scrape — found a contact link on {_domain(site)}")
+                    break
+            except ValueError:
+                continue
+        if any(r is row for r in mapped.values()):
+            continue
+        try:
+            links = tools.map_urls(root, include_urls=CONTACT_PATHS, top_n=12)
+            url = next((u for u in links if u != site and _contact_url(u, site)), None)
+        except OPTIONAL_ERRORS:
+            log.append(f"Map unavailable — {_domain(site)}")
+            continue
+        if url:
+            log.append(f"Map — found a contact page on {_domain(site)}")
+            mapped[url] = row
+        else:
+            log.append(f"Map — no contact page on {_domain(site)}")
+            unresolved.append((root, row))
+
+    used = len(mapped)
+    for url in list(mapped):
+        cached = tools.cached_contact(url)
+        if cached:
+            added = _add_contacts(mapped.pop(url), url, cached)
+            log.append(f"Cached contact page — {_domain(url)} · {added} details added")
+    if mapped:
+        label = "Batch" if len(mapped) == 2 else "Scrape"
+        try:
+            if len(mapped) == 2:
+                pages = tools.batch_contacts(list(mapped))
+            else:
+                url = next(iter(mapped))
+                pages = [(url, tools.contact_page(url))]
+            found = 0
+            for url, page in pages:
+                if url in mapped:
+                    found += _add_contacts(mapped[url], url, page)
+            log.append(f"{label} — added {found} contact details")
+        except tools.OlostepTimeoutError:
+            log.append("Batch pending — repeat this search later to check the saved job.")
+        except OPTIONAL_ERRORS:
+            log.append(f"{label} unavailable — retained original listings.")
+    if unresolved and budget > used:
+        root, row = unresolved[0]
+        limit = min(2, budget - used)
+        used += limit
+        try:
+            count = 0
+            for url, page in tools.crawl_contacts(root, limit):
+                count += _add_contacts(row, url, page)
+            log.append(f"Crawl — added {count} contact details on {_domain(root)}")
+        except tools.OlostepTimeoutError:
+            log.append("Crawl pending — repeat this search later to check the saved job.")
+        except OPTIONAL_ERRORS:
+            log.append("Crawl unavailable — retained original listings.")
+    return used
+
+
+def find_suppliers(product_model: str, market="Pakistan", trace=None, deep=False):
     """Choose the next search or scrape from observations, within a fixed budget."""
     log = trace if trace is not None else []
     region = "" if market.casefold() == "worldwide" else " " + market
@@ -273,7 +392,26 @@ def find_suppliers(product_model: str, market="Pakistan", trace=None):
     suppliers, pending = [], []
     tried, accepted, hosts = set(), set(), set()
     misses = searches = 0
-    while len(tried) < 5:
+    answered = False
+    contact_pages = 0
+    researched = False
+    while len(tried) + contact_pages < 5:
+        if deep and suppliers and not researched and (len(tried) >= 3 or not (queries or pending)):
+            researched = True
+            contact_pages = _research_contacts(suppliers, 5 - len(tried), log)
+            continue
+        if deep and not suppliers and not answered and (len(tried) >= 3 or not (queries or pending)):
+            answered = True
+            try:
+                citations = tools.answer_sources(product_model, market)
+                leads = [url for url in citations if not _is_excluded(url) and _domain(url) not in hosts]
+                pending = list(dict.fromkeys(leads + pending))
+                log.append(f"Answers — {len(leads)} candidate sources requiring verification")
+                if leads:
+                    misses = 0
+            except OPTIONAL_ERRORS:
+                log.append("Answers unavailable — continuing with search results.")
+
         # After repeated misses, prioritize a different route before spending the last pages.
         if queries and (not pending or misses >= 2):
             reachable = sum(any(row.get(k, MISSING) != MISSING
@@ -324,7 +462,7 @@ def find_suppliers(product_model: str, market="Pakistan", trace=None):
         else:
             misses += 1
             log.append(f"Skipped — {host} · duplicate or insufficient evidence")
-    log.append(f"Finished · Searches: {searches} · Pages checked: {len(tried)} · Suppliers: {len(suppliers)}")
+    log.append(f"Finished · Searches: {searches} · Listings checked: {len(tried)} · Contact page budget used: {contact_pages} · Suppliers: {len(suppliers)}")
     return suppliers, len(tried) - len(suppliers)
 
 

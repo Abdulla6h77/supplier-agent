@@ -1,19 +1,4 @@
-"""Olostep REST client with disk caching and error handling.
-
-Endpoints used:
-  POST /v1/scrapes  -> scrape a single page (with optional llm_extract)
-  POST /v1/maps     -> discover all URLs on a competitor site
-
-Every successful response is cached on disk keyed by URL, so reruns cost no
-Olostep credits. Transient failures (502 TLS, 504 timeout) are retried once.
-One failing site/URL raises a specific exception instead of crashing the whole
-process; the caller (pipeline) catches per competitor so a single failure never
-breaks the run.
-
-Auth: Authorization: Bearer <OLOSTEP_API_KEY>
-Docs: https://docs.olostep.com/api-reference/scrapes/create.md
-      https://docs.olostep.com/features/maps
-"""
+"""Cached Olostep REST client for supplier discovery and research."""
 
 from __future__ import annotations
 
@@ -225,7 +210,7 @@ def map_site(
     Returns the raw response dict: {id, urls, urls_count, cursor, ...}.
     Results are cached on disk by URL unless use_cache is False.
     """
-    cache_text = f"map:{url}"
+    cache_text = json.dumps(["map", url, include_urls, exclude_urls, top_n])
     if use_cache:
         cached = _load_cache(cache_text)
         if cached is not None:
@@ -237,7 +222,7 @@ def map_site(
     if exclude_urls:
         payload["exclude_urls"] = exclude_urls
 
-    data = _post("/maps", payload)
+    data = _optional_request("POST", "/maps", payload, timeout=35)
 
     if use_cache:
         _save_cache(cache_text, data)
@@ -379,3 +364,114 @@ def search_safe(
         ), None
     except OlostepError as exc:
         return None, exc
+
+
+def _optional_request(method, path, payload=None, *, timeout=18):
+    """Optional requests have short timeouts and never retry a billable POST."""
+    try:
+        response = requests.request(
+            method, BASE_URL + path, headers={"Authorization": f"Bearer {_api_key()}"},
+            json=payload if method == "POST" else None,
+            params=payload if method == "GET" else None, timeout=timeout,
+        )
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict):
+            raise ValueError()
+        return body
+    except (requests.RequestException, ValueError) as exc:
+        raise OlostepError("Optional research unavailable") from exc
+
+
+def answer_sources(item, market):
+    """Treat citations as leads only. Never import facts from generated answers."""
+    task = (f"Find direct supplier pages for {item} in {market}. "
+            "Cite original product or service pages only, excluding directories.")
+    key = "answers:" + task
+    data = _load_cache(key)
+    if data is None:
+        data = _optional_request("POST", "/answers", {"task": task}, timeout=35)
+        _save_cache(key, data)
+    return [url for url in data["result"]["sources"] if isinstance(url, str)]
+
+
+def _job_pages(kind, payload, limit):
+    """Reuse pending job IDs on later runs instead of resubmitting slow jobs."""
+    from urllib.parse import quote
+
+    key = kind + ":" + json.dumps(payload, sort_keys=True)
+    job = _load_cache(key)
+    if job is None:
+        job = _optional_request("POST", "/" + kind, payload)
+        _save_cache(key, job)
+    path = "/" + kind + "/" + quote(job["id"], safe="")
+    deadline = time.monotonic() + 15
+    while job.get("status") != "completed":
+        if job.get("status") in ("failed", "cancelled", "canceled"):
+            raise OlostepError("Job failed")
+        if time.monotonic() >= deadline:
+            raise OlostepTimeoutError("Job pending")
+        time.sleep(1)
+        job = _optional_request("GET", path, timeout=5)
+    collection = "items" if kind == "batches" else "pages"
+    listing = _load_cache(path)
+    if listing is None:
+        listing = _optional_request("GET", path + "/" + collection)
+        _save_cache(path, listing)
+        _save_cache(key, {"id": path.split("/")[-1], "status": "completed"})
+    for record in listing[collection][:limit]:
+        if not isinstance(record, dict) or not record.get("retrieve_id"):
+            continue
+        url = record.get("url")
+        if not isinstance(url, str):
+            continue
+        content_key = "contact:" + url
+        content = _load_cache(content_key)
+        if content is None:
+            try:
+                content = _optional_request("GET", "/retrieve", {
+                    "retrieve_id": record["retrieve_id"], "formats": ["markdown"]})
+            except OlostepError:
+                continue
+            _save_cache(content_key, content)
+        yield url, content.get("result", content)
+
+
+def batch_contacts(urls):
+    if len(urls) != 2:
+        raise ValueError("Expected two contact pages")
+    items = [{"custom_id": str(i), "url": url} for i, url in enumerate(urls)]
+    return _job_pages("batches", {"items": items}, 2)
+
+
+def crawl_contacts(root, limit):
+    if limit not in (1, 2):
+        raise ValueError("Expected one or two pages")
+    return _job_pages("crawls", {
+        "start_url": root, "max_pages": limit, "max_depth": 1,
+        "include_external": False, "include_subdomain": False,
+        "include_urls": ["/contact*", "/pages/contact*", "/wholesale*"],
+        "scrape_options": {"formats": ["markdown"]},
+    }, limit)
+
+
+def cached_contact(url):
+    data = _load_cache("contact:" + url) or _load_cache(url)
+    if isinstance(data, dict) and data.get("url", url) == url:
+        result = data.get("result", data)
+        if isinstance(result, dict) and result.get("markdown_content"):
+            return result
+    return None
+
+
+def contact_page(url):
+    cached = cached_contact(url)
+    if cached:
+        return cached
+    data = _optional_request("POST", "/scrapes", {
+        "url_to_scrape": url, "formats": ["markdown"],
+    })
+    if data.get("url", url) != url:
+        raise OlostepError("Unexpected contact page")
+    _save_cache("contact:" + url, data)
+    return data["result"]

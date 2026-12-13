@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, StrictInt, StrictStr
+from pydantic import BaseModel, StrictBool, StrictInt, StrictStr
 
 from pipeline import find_suppliers, draft_quote_requests, OlostepError, MISSING
 
@@ -23,6 +23,7 @@ class Order(BaseModel):
 class Search(Order):
     product: StrictStr
     market: StrictStr = "Pakistan"
+    deep: StrictBool = False
 
 
 class Comparison(Order):
@@ -50,7 +51,7 @@ def run(body: Search):
         raise HTTPException(422, "Enter a city, country or Worldwide.")
     trace = []
     try:
-        suppliers, skipped = find_suppliers(product, market, trace)
+        suppliers, skipped = find_suppliers(product, market, trace, deep=body.deep)
     except (OlostepError, ValueError, TypeError, AttributeError, OSError):
         raise HTTPException(502, "Supplier search failed. Check Olostep access and try again.")
     return dict(product_model=product, market=market, trace=trace, quantity=quantity, suppliers=suppliers, skipped=skipped,
@@ -470,7 +471,7 @@ _HTML_PAGE = r"""<!DOCTYPE html>
   }
   .preferences { display:flex; flex-wrap:wrap; gap:.5rem 1rem; justify-content:space-between; font-size:.9rem; margin-top:.8rem; }
   .preferences label { display:flex; align-items:center; gap:.5rem; }
-  #remember { min-height:0; width:1rem; height:1rem; accent-color:var(--primary); }
+  #remember, #deep { min-height:0; width:1rem; height:1rem; accent-color:var(--primary); }
   #research ol { padding-left:1.4rem; font-size:.92rem; }
   @media(min-width:700px) {
     .form-group:nth-child(2) { flex:0 0 6.5rem; }
@@ -530,6 +531,10 @@ _HTML_PAGE = r"""<!DOCTYPE html>
       </form>
       <div class="preferences"><label><input type="checkbox" id="remember"> Remember location on this browser</label>
       <span>Enter “Worldwide” to search across countries.</span></div>
+      <div class="preferences">
+        <label><input type="checkbox" id="deep" form="runForm" aria-describedby="researchCost"> Deep research</label>
+        <span id="researchCost">Check missing contacts. Extra credits may apply, including 20 for Answers if no suppliers match.</span>
+      </div>
       <div id="loadingOverlay" class="hidden">
         <div class="spinner"></div><div role="status"><strong>Finding suppliers and preparing drafts…</strong><br>Running up to three searches and checking five pages can take a few minutes.</div>
         <b id="elapsed"></b>
@@ -657,13 +662,21 @@ _HTML_PAGE = r"""<!DOCTYPE html>
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ product, quantity, market:locationInput.value.trim() }),
+          body: JSON.stringify({ product, quantity, market:locationInput.value.trim(), deep:document.getElementById("deep").checked }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check your input and retry.");
         if (!data.suppliers?.length) {
           statusEl.textContent = "No suppliers verified. Try fewer keywords or broaden the location." +
             (data.skipped ? " Could not verify " + data.skipped + " page(s)." : "");
+          const activity = document.createElement("details");
+          activity.innerHTML = "<summary>Search activity</summary>";
+          for (const line of data.trace) {
+            const entry = document.createElement("p");
+            entry.textContent = line;
+            activity.appendChild(entry);
+          }
+          statusEl.appendChild(activity);
           return;
         }
         const research = document.getElementById("research");

@@ -48,6 +48,10 @@ Open [Supplier Finder on localhost](http://127.0.0.1:8139/). The interface is a 
 | Extraction | `POST /v1/scrapes` retrieves structured fields through `llm_extract` and Markdown from up to five distinct hosts. A failed page is skipped. |
 | Verification | The pipeline checks the HTTP status, looks for extracted values in the page text and attaches the product URL to each displayed value. |
 | Repeat searches | Local caches reuse successful searches by query and scrapes by URL. Cached pages can become stale. Check the source before ordering. |
+| Optional contact research | With **Deep research** enabled, the agent reuses links from listings or calls Map to find missing contacts. Batch reads two uncached contact pages together. Crawl checks a limited set of pages if Map finds no suitable link. |
+| Optional source discovery | If ordinary discovery yields no verified seller, Answers can suggest sources. The agent checks candidate pages with Scrape before displaying supplier data. |
+
+Deep research is off by default and can use additional credits. The app limits direct listing and contact checks to five pages combined. Olostep Answers performs its own research and costs 20 credits per call. Batch and Crawl jobs may finish after the first search. Repeat the search to check a saved job. See [how the agent selects tools](bazaarintel/README.md#optional-deep-research).
 
 ## What leaves your computer
 
